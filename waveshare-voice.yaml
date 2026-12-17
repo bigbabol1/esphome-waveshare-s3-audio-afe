@@ -9,6 +9,7 @@
 #   - a `speaker_source` media player with Sendspin, so Music Assistant can
 #     stream to the satellite
 #   - audio task stacks in PSRAM, so internal RAM does not run low
+#   - a 5-band equalizer with low cut between the mixer and the speaker
 #
 # Needs ESPHome 2026.11.3 or newer (`tdm:` on es7210, speaker_source, sendspin).
 # Copy secrets.example.yaml to secrets.yaml and fill it in.
@@ -83,7 +84,7 @@ ota:
 
 external_components:
   - source: github://bigbabol1/esphome-waveshare-s3-audio-afe@main
-    components: [esp_afe]
+    components: [esp_afe, equalizer]
 
 audio_adc:
   - id: !extend adc_mic
@@ -129,6 +130,91 @@ number:
   - id: !extend mic_gain_db
     on_value:
       - lambda: id(adc_mic).set_channel_gain(2, ${afe_ref_gain_db});
+  # Equalizer (see the equalizer speaker above). Config entities, so HA does not expose them to Assist.
+  - platform: template
+    name: "EQ bass"
+    icon: mdi:speaker
+    entity_category: config
+    optimistic: true
+    restore_value: true
+    initial_value: 0
+    min_value: -12
+    max_value: 12
+    step: 0.5
+    unit_of_measurement: dB
+    mode: slider
+    on_value:
+      - lambda: id(eq_speaker).set_band_gain(1, x);
+  - platform: template
+    name: "EQ low mids"
+    icon: mdi:tune-vertical-variant
+    entity_category: config
+    optimistic: true
+    restore_value: true
+    initial_value: 0
+    min_value: -12
+    max_value: 12
+    step: 0.5
+    unit_of_measurement: dB
+    mode: slider
+    on_value:
+      - lambda: id(eq_speaker).set_band_gain(2, x);
+  - platform: template
+    name: "EQ mids"
+    icon: mdi:tune-vertical-variant
+    entity_category: config
+    optimistic: true
+    restore_value: true
+    initial_value: 0
+    min_value: -12
+    max_value: 12
+    step: 0.5
+    unit_of_measurement: dB
+    mode: slider
+    on_value:
+      - lambda: id(eq_speaker).set_band_gain(3, x);
+  - platform: template
+    name: "EQ presence"
+    icon: mdi:tune-vertical-variant
+    entity_category: config
+    optimistic: true
+    restore_value: true
+    initial_value: 0
+    min_value: -12
+    max_value: 12
+    step: 0.5
+    unit_of_measurement: dB
+    mode: slider
+    on_value:
+      - lambda: id(eq_speaker).set_band_gain(4, x);
+  - platform: template
+    name: "EQ treble"
+    icon: mdi:music-clef-treble
+    entity_category: config
+    optimistic: true
+    restore_value: true
+    initial_value: 0
+    min_value: -12
+    max_value: 12
+    step: 0.5
+    unit_of_measurement: dB
+    mode: slider
+    on_value:
+      - lambda: id(eq_speaker).set_band_gain(5, x);
+  - platform: template
+    name: "EQ low cut"
+    icon: mdi:filter
+    entity_category: config
+    optimistic: true
+    restore_value: true
+    initial_value: 0
+    min_value: 0
+    max_value: 200
+    step: 10
+    unit_of_measurement: Hz
+    mode: slider
+    on_value:
+      - lambda: id(eq_speaker).set_band_frequency(0, x);   # 0 Hz = off
 
 esphome:
   on_boot:
@@ -145,10 +231,41 @@ speaker:
     bits_per_sample: 32bit     # 16-bit audio in 32-bit slots, matching the mic's frame
   - id: !extend mixing_speaker
     task_stack_in_psram: true
+    output_speaker: eq_speaker   # mixer -> equalizer -> I2S
   - id: !extend announcement_resampling_speaker
     task_stack_in_psram: true
   - id: !extend media_resampling_speaker
     task_stack_in_psram: true
+
+  # Equalizer on everything the speaker plays (music, TTS, chimes). It sits before the DAC, so the
+  # ES7210 loopback (the AEC reference) hears the equalised signal and echo cancellation is unaffected.
+  # Boosts lower a pre-gain by the peak of the combined response, so the filters never clip; the
+  # price of a boost is a little less maximum loudness. Band order is what the numbers below index.
+  - platform: equalizer
+    id: eq_speaker
+    output_speaker: i2s_audio_speaker
+    # Same format as the I2S speaker. Stated here because the mixer validates against this speaker
+    # before it could inherit them. The bus runs at 16 kHz (shared with the mics), so audio stops at
+    # 8 kHz and the bands are placed for that.
+    bits_per_sample: 32
+    num_channels: 1
+    sample_rate: 16000
+    bands:
+      - type: high_pass    # 0: low cut, off (0 Hz) until set; protects a small driver from bass
+        frequency: 0Hz
+      - type: low_shelf    # 1: bass
+        frequency: 150Hz
+      - type: peak         # 2: low mids
+        frequency: 400Hz
+        q: 1.0
+      - type: peak         # 3: mids
+        frequency: 1200Hz
+        q: 1.0
+      - type: peak         # 4: presence
+        frequency: 3000Hz
+        q: 1.0
+      - type: high_shelf   # 5: treble
+        frequency: 5000Hz
 
 # --- Sendspin (Music Assistant) ------------------------------------------------------------------
 # Upstream uses the older `speaker` media player, which plays only URLs and built-in files, so Music
@@ -354,6 +471,16 @@ switch:
       - lambda: id(afe_mic).set_agc_enabled(true);
     turn_off_action:
       - lambda: id(afe_mic).set_agc_enabled(false);
+  - platform: template
+    name: "Equalizer"
+    icon: mdi:equalizer
+    entity_category: config
+    restore_mode: RESTORE_DEFAULT_ON
+    lambda: return id(eq_speaker).is_enabled();
+    turn_on_action:
+      - lambda: id(eq_speaker).set_enabled(true);
+    turn_off_action:
+      - lambda: id(eq_speaker).set_enabled(false);
 
 # Heap diagnostics. Internal RAM is what
 # runs out first on this board, so watch "Heap free" and "Heap min free".

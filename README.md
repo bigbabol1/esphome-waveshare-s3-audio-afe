@@ -1,4 +1,4 @@
-# Waveshare ESP32-S3-AUDIO-Board: echo cancellation, two-mic processing and Sendspin for ESPHome
+# Waveshare ESP32-S3-AUDIO-Board: echo cancellation, two-mic processing, Sendspin and an equalizer for ESPHome
 
 An ESPHome configuration and external component that turn the
 [Waveshare ESP32-S3-AUDIO-Board](https://www.waveshare.com/wiki/ESP32-S3-AUDIO-Board) into a Home
@@ -14,6 +14,9 @@ rarely works while the satellite plays music. This project adds:
 - **Sendspin**, so Music Assistant finds the satellite and streams to it.
 - **Audio task stacks in PSRAM**, so internal RAM does not run low when music, the wake word and a
   spoken reply all run at once.
+- **A 5-band equalizer with a low cut** (`equalizer` speaker platform), adjustable live from Home
+  Assistant. It is a separate component and also works on other ESPHome speakers, for example the
+  FutureProofHomes Satellite1 (see [Equalizer](#equalizer)).
 
 The processing is Espressif's [ESP-SR](https://github.com/espressif/esp-sr) audio front end (AFE),
 wrapped as an ESPHome microphone platform (`esp_afe`). Wake word detection stays with ESPHome's
@@ -73,6 +76,9 @@ In addition to everything the upstream configuration provides:
 | AFE auto gain (switch) | WebRTC AGC on the output |
 | AFE slot 0 to 3 level, AFE output level (sensors) | per-channel levels, for checking the slot map |
 | Heap free, Heap max block, Heap min free, PSRAM free (sensors) | memory diagnostics |
+| Equalizer (switch) | equalizer on or off |
+| EQ bass, EQ low mids, EQ mids, EQ presence, EQ treble (numbers) | -12 to +12 dB per band |
+| EQ low cut (number) | high-pass from 10 to 200 Hz, 0 = off |
 
 The media player keeps the upstream entity id. Music Assistant adds its own player for the
 satellite once it connects over Sendspin.
@@ -125,6 +131,53 @@ The Sendspin task stacks live in PSRAM. Its decode buffer stays in internal RAM:
 `decode_memory: psram`, `micro_wake_word` fell behind while music streamed and dropped audio about
 once a second.
 
+## Equalizer
+
+`components/equalizer` is a speaker platform that sits between the mixer and the real output
+speaker and runs a cascade of biquad filters (RBJ Audio EQ Cookbook: peak, low shelf, high shelf,
+high pass, low pass; up to 8 bands) over the PCM stream, 16 or 32 bit, mono or stereo.
+
+```yaml
+speaker:
+  - id: !extend mixing_speaker
+    output_speaker: eq_speaker
+  - platform: equalizer
+    id: eq_speaker
+    output_speaker: i2s_audio_speaker
+    bits_per_sample: 32        # same format as the output speaker
+    num_channels: 1
+    sample_rate: 16000
+    bands:
+      - type: low_shelf
+        frequency: 150Hz
+      - type: peak
+        frequency: 1200Hz
+        q: 1.0
+        gain: -2
+```
+
+- Bands are changed at runtime from lambdas: `set_band_gain(i, dB)`, `set_band_frequency(i, Hz)`
+  (0 Hz turns a band off), `set_band_q(i, q)`, `set_enabled(bool)`. The YAML here drives them from
+  template numbers and a template switch with `restore_value`, as `entity_category: config` so Home
+  Assistant does not offer them to Assist.
+- Boosts never clip: a pre-gain is lowered by the peak of the combined response, recomputed on every
+  change. The price of a boost is a little less maximum loudness.
+- It sits before the DAC, so on this board the ES7210 loopback (the AEC reference) hears the
+  equalised signal and echo cancellation follows it.
+- Cost: a 4 KB PSRAM work buffer, about 1.3 KB of internal RAM, and a few percent of one core at
+  48 kHz stereo with every band active. Bands at 0 dB are skipped.
+- State the output format (`bits_per_sample`, `num_channels`, `sample_rate`) in the YAML: the mixer
+  validates against the equalizer before it could inherit them from the output speaker.
+
+[`examples/satellite1-equalizer.yaml`](examples/satellite1-equalizer.yaml) adds the same equalizer to
+the FutureProofHomes Satellite1 on top of FPH's own firmware (pinned to v0.3.0-beta.0). There it runs
+at 48 kHz stereo before the XMOS, and FPH's XMOS speaker-correction profile still applies after it.
+That build drops FPH's over-the-air update entity, since an FPH update would replace it.
+
+Testing so far: a host test of the filter code (flat response unchanged, boosts and cuts within
+0.5 dB of the target, no samples lost when the output speaker pushes back) and playback on a
+Satellite1 with every band active. On this board the build compiles, but it has not been run here yet.
+
 ## Debug recording and offline scoring
 
 For tuning, the component can stream its raw 4-slot input and its processed output over UDP to a
@@ -139,6 +192,9 @@ PC. The code is only compiled in when `debug_tap:` is set; see the comment in th
 
 ## Limitations
 
+- The speaker runs at 16 kHz, because it shares the I2S clock with the microphones (the AFE needs
+  16 kHz). Playback therefore stops at 8 kHz, whatever speaker is connected, and the equalizer bands
+  are placed for that.
 - Tested on one board. The slot map and the loopback gain may need checking on other board
   revisions.
 - Pinned to upstream v1.2.1. Upstream v1.3.0 replaced the audio buses with its own SpeexDSP echo

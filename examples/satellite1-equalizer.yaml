@@ -1,0 +1,196 @@
+# FutureProofHomes Satellite1: the official firmware plus the user equalizer from this repository.
+#
+# Everything comes from FutureProofHomes/Satellite1-ESPHome pinned at v0.3.0-beta.0 (3228992),
+# Changes on top:
+#   - an ESP-side 5-band equalizer + low cut between the mixer and the I2S output, with live sliders
+#     in Home Assistant. FPH's XMOS speaker-correction profile ("EQ profile") still runs after it.
+#   - no http_request OTA / update entity: FPH's update would replace this build. Track their repo
+#     by hand and bump REF below.
+# Build with the ESPHome version FPH pins for that tag (2026.10.2 for v0.3.0-beta.0).
+# The HA-provisioned API key and Wi-Fi stay on the device across this OTA.
+
+substitutions:
+  company_name: FutureProofHomes
+  project_name: Satellite1
+  esp32_fw_version: v0.3.0-beta.0-eq
+  xmos_auto_flash_on_boot: "true"
+
+packages:
+  # Same inline prefix as FPH's release build (satellite1.yaml) minus the update trigger.
+  va_connected_wait_for_network_and_flasher:
+    voice_assistant:
+      on_client_connected:
+        - wait_until:
+            lambda: return id(network_controller).ready();
+        - wait_until:
+            not: memory_flasher.in_progress
+        - delay: 2s
+  fph:
+    url: https://github.com/FutureProofHomes/Satellite1-ESPHome
+    ref: 32289922dc02329c99002a94a603cc5dacb933a1
+    refresh: 1d
+    files:
+      - config/satellite1.base.yaml
+
+esphome:
+  project:
+    name: ${company_name}.${project_name}
+    version: ${esp32_fw_version}
+
+external_components:
+  - source:
+      type: git
+      url: https://github.com/FutureProofHomes/Satellite1-ESPHome
+      ref: 32289922dc02329c99002a94a603cc5dacb933a1
+    refresh: 1d
+    components:
+      - ethernet
+      - fusb302b
+      - i2s_audio
+      - ltr_als_ps
+      - memory_flasher
+      - satellite1
+      - satellite1_radar
+      - speaker_source
+      - tas2780
+      - w5500_link_monitor
+  - source: github://bigbabol1/esphome-waveshare-s3-audio-afe@main
+    components: [equalizer]
+
+logger:
+  deassert_rts_dtr: true
+  hardware_uart: USB_SERIAL_JTAG
+  level: debug
+  logs:
+    ltr_als_ps: WARN
+
+# --- Equalizer -------------------------------------------------------------------------------------
+# mixer -> equalizer -> I2S -> XMOS (speaker-correction profile + limiter) -> TAS2780 / line out.
+# Boosts lower a pre-gain by the peak of the combined response, so the ESP side never clips; the
+# price of a boost is a little less maximum loudness. The AEC reference is taken after this stage,
+# so echo cancellation follows whatever the equalizer does. Band order is what the numbers index.
+speaker:
+  - id: !extend mixing_speaker
+    output_speaker: eq_speaker
+  - platform: equalizer
+    id: eq_speaker
+    output_speaker: i2s_audio_speaker
+    # Same format as the I2S speaker, stated because the mixer validates against this speaker first.
+    bits_per_sample: 32
+    num_channels: 2
+    sample_rate: 48000
+    bands:
+      - type: high_pass    # 0: low cut, off (0 Hz) until set
+        frequency: 0Hz
+      - type: low_shelf    # 1: bass
+        frequency: 120Hz
+      - type: peak         # 2: low mids
+        frequency: 400Hz
+        q: 1.0
+      - type: peak         # 3: mids
+        frequency: 1500Hz
+        q: 1.0
+      - type: peak         # 4: presence
+        frequency: 4000Hz
+        q: 1.0
+      - type: high_shelf   # 5: treble
+        frequency: 10000Hz
+
+# Config entities, so Home Assistant does not offer them to Assist.
+number:
+  - platform: template
+    name: "EQ bass"
+    icon: mdi:speaker
+    entity_category: config
+    optimistic: true
+    restore_value: true
+    initial_value: 0
+    min_value: -12
+    max_value: 12
+    step: 0.5
+    unit_of_measurement: dB
+    mode: slider
+    on_value:
+      - lambda: id(eq_speaker).set_band_gain(1, x);
+  - platform: template
+    name: "EQ low mids"
+    icon: mdi:tune-vertical-variant
+    entity_category: config
+    optimistic: true
+    restore_value: true
+    initial_value: 0
+    min_value: -12
+    max_value: 12
+    step: 0.5
+    unit_of_measurement: dB
+    mode: slider
+    on_value:
+      - lambda: id(eq_speaker).set_band_gain(2, x);
+  - platform: template
+    name: "EQ mids"
+    icon: mdi:tune-vertical-variant
+    entity_category: config
+    optimistic: true
+    restore_value: true
+    initial_value: 0
+    min_value: -12
+    max_value: 12
+    step: 0.5
+    unit_of_measurement: dB
+    mode: slider
+    on_value:
+      - lambda: id(eq_speaker).set_band_gain(3, x);
+  - platform: template
+    name: "EQ presence"
+    icon: mdi:tune-vertical-variant
+    entity_category: config
+    optimistic: true
+    restore_value: true
+    initial_value: 0
+    min_value: -12
+    max_value: 12
+    step: 0.5
+    unit_of_measurement: dB
+    mode: slider
+    on_value:
+      - lambda: id(eq_speaker).set_band_gain(4, x);
+  - platform: template
+    name: "EQ treble"
+    icon: mdi:music-clef-treble
+    entity_category: config
+    optimistic: true
+    restore_value: true
+    initial_value: 0
+    min_value: -12
+    max_value: 12
+    step: 0.5
+    unit_of_measurement: dB
+    mode: slider
+    on_value:
+      - lambda: id(eq_speaker).set_band_gain(5, x);
+  - platform: template
+    name: "EQ low cut"
+    icon: mdi:filter
+    entity_category: config
+    optimistic: true
+    restore_value: true
+    initial_value: 0
+    min_value: 0
+    max_value: 200
+    step: 10
+    unit_of_measurement: Hz
+    mode: slider
+    on_value:
+      - lambda: id(eq_speaker).set_band_frequency(0, x);   # 0 Hz = off
+
+switch:
+  - platform: template
+    name: "Equalizer"
+    icon: mdi:equalizer
+    entity_category: config
+    restore_mode: RESTORE_DEFAULT_ON
+    lambda: return id(eq_speaker).is_enabled();
+    turn_on_action:
+      - lambda: id(eq_speaker).set_enabled(true);
+    turn_off_action:
+      - lambda: id(eq_speaker).set_enabled(false);
