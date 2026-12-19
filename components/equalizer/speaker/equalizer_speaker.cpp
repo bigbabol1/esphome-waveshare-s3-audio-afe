@@ -412,9 +412,14 @@ bool EqualizerSpeaker::has_buffered_data() const {
 }
 
 void EqualizerSpeaker::loop() {
-  if (this->finish_requested_.load(std::memory_order_relaxed) && this->pending_lock_.try_lock()) {
-    this->flush_pending_(0);
-    if (this->pending_len_ == 0) {
+  // The tail has to go out even if no further play() or finish() arrives: the mixer only finishes its output once
+  // every frame it handed over has been reported as played, so a withheld tail would stall the whole chain.
+  if (this->pending_lock_.try_lock()) {
+    const bool finishing = this->finish_requested_.load(std::memory_order_relaxed);
+    // play() restarts a stopped output, so outside of a finish only feed one that is already active.
+    if (this->pending_len_ > 0 && (finishing || !this->output_speaker_->is_stopped()))
+      this->flush_pending_(0);
+    if (finishing && this->pending_len_ == 0) {
       this->finish_requested_.store(false, std::memory_order_relaxed);
       this->output_speaker_->finish();
     }

@@ -175,8 +175,9 @@ at 48 kHz stereo before the XMOS, and FPH's XMOS speaker-correction profile stil
 That build drops FPH's over-the-air update entity, since an FPH update would replace it.
 
 Testing so far: a host test of the filter code (flat response unchanged, boosts and cuts within
-0.5 dB of the target, no samples lost when the output speaker pushes back) and playback on a
-Satellite1 with every band active. On this board the build compiles, but it has not been run here yet.
+0.5 dB of the target, no samples lost when the output speaker pushes back) and playback on this board
+and on a Satellite1, flat and with every band active. The wake word over music has not been re-tested
+with a boosted curve yet.
 
 ## Debug recording and offline scoring
 
